@@ -1,9 +1,9 @@
 """
 app.py - Presentation Layer (Streamlit Dashboard)
 
-Phase 3: Head Pose Estimation & Behaviour Analysis Engine
-Integrates 3D Head Orientation (Yaw, Pitch, Roll), 3D Nose Pointer Vector,
-Debounced Behaviour Classification (Looking Toward vs Looking Away), and Neutral Gaze Calibration.
+Phase 3: Head Pose Estimation & Eye Gaze Behaviour Analysis
+Combines 3D Head Orientation (Yaw, Pitch, Roll) with Eye Gaze (Iris tracking)
+to detect when the user is looking away with either their head OR their eyes.
 """
 
 import time
@@ -82,11 +82,21 @@ def get_or_create_head_pose_estimator() -> HeadPoseEstimator:
     return st.session_state.active_pose_estimator
 
 
-def get_or_create_behaviour_engine(yaw_thresh: float, pitch_thresh: float) -> BehaviourEngine:
+def get_or_create_behaviour_engine(yaw_thresh: float, pitch_thresh: float, enable_gaze: bool) -> BehaviourEngine:
     """Get or create behaviour engine."""
     engine = st.session_state.get("active_behaviour_engine")
-    if engine is None or abs(engine.yaw_threshold - yaw_thresh) > 0.5 or abs(engine.pitch_threshold - pitch_thresh) > 0.5:
-        engine = BehaviourEngine(yaw_threshold=yaw_thresh, pitch_threshold=pitch_thresh, debounce_frames=3)
+    if (
+        engine is None
+        or abs(engine.yaw_threshold - yaw_thresh) > 0.5
+        or abs(engine.pitch_threshold - pitch_thresh) > 0.5
+        or engine.enable_eye_gaze != enable_gaze
+    ):
+        engine = BehaviourEngine(
+            yaw_threshold=yaw_thresh,
+            pitch_threshold=pitch_thresh,
+            enable_eye_gaze=enable_gaze,
+            debounce_frames=3,
+        )
         st.session_state.active_behaviour_engine = engine
     return engine
 
@@ -113,22 +123,13 @@ def main():
             res_w, res_h = 640, 480
 
         st.divider()
-        st.subheader("🧭 Behaviour Sensitivity")
-        yaw_thresh = st.slider(
-            "Yaw Threshold (Left / Right °)",
-            min_value=10,
-            max_value=45,
-            value=20,
-            step=1,
-            help="Degrees turned horizontally to trigger Looking Away.",
-        )
-        pitch_thresh = st.slider(
-            "Pitch Threshold (Up / Down °)",
-            min_value=10,
-            max_value=40,
-            value=18,
-            step=1,
-            help="Degrees tilted vertically to trigger Looking Away.",
+        st.subheader("🧭 Attention & Gaze Sensitivity")
+        yaw_thresh = st.slider("Yaw Threshold (Left/Right °)", min_value=10, max_value=45, value=20, step=1)
+        pitch_thresh = st.slider("Pitch Threshold (Up/Down °)", min_value=10, max_value=40, value=18, step=1)
+        enable_eye_tracking = st.checkbox(
+            "Track Eye Gaze (Iris Direction)",
+            value=True,
+            help="Detects if eyes are looking away even when the head is facing forward.",
         )
 
         confidence_thresh = st.slider("Detection Confidence", min_value=0.2, max_value=0.9, value=0.4, step=0.05)
@@ -148,13 +149,14 @@ def main():
 
         st.divider()
         st.subheader("🎨 Visual Overlays")
-        show_pose_axis = st.checkbox("Show 3D Orientation Pointer", value=True, help="Draws 3D directional arrow from the nose.")
-        show_landmarks = st.checkbox("Show Face Mesh Landmarks", value=False, help="Draws landmark dots.")
+        show_pose_axis = st.checkbox("Show 3D Orientation Pointer", value=True)
+        show_pupils = st.checkbox("Show Pupil Tracking Dots", value=True)
+        show_landmarks = st.checkbox("Show Face Mesh Landmarks", value=False)
         allow_simulation = st.checkbox("Fallback Test Pattern", value=True)
 
         st.divider()
         st.markdown("### 📋 System Info")
-        st.markdown("**Phase:** `Phase 3 - Head Pose & Behaviour`")
+        st.markdown("**Phase:** `Phase 3 - Head Pose & Eye Gaze`")
         st.markdown("**Core Modules:** `head_pose.py`, `behaviour.py`")
 
     # Main Header
@@ -162,7 +164,7 @@ def main():
         """
         <div class="dashboard-header">
             <h1 class="dashboard-title">👁️ Face Behaviour Monitor</h1>
-            <p class="dashboard-subtitle">Real-Time Head Pose Estimation & Attention Behaviour Analytics</p>
+            <p class="dashboard-subtitle">Real-Time Head Pose & Eye Gaze Attention Analytics</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -200,7 +202,7 @@ def main():
     col_feed, col_info = st.columns([3, 1])
 
     with col_feed:
-        st.subheader("📹 Live Video Stream & 3D Pose Tracker")
+        st.subheader("📹 Live Stream: Head Pose & Eye Gaze Tracker")
         warning_placeholder = st.empty()
         video_placeholder = st.empty()
 
@@ -212,16 +214,17 @@ def main():
             <div class="info-card">
                 <b>Target:</b> <code>None</code><br>
                 <b>Behaviour:</b> <code>Ready</code><br>
+                <b>Eye Gaze:</b> <code>Center</code><br>
                 <b>Alert Status:</b> <span style="color:#3fb950">Normal</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
 
-        st.subheader("🧭 Head Orientation (Target)")
+        st.subheader("🧭 Target Orientation & Gaze")
         yaw_metric_ph = st.empty()
         pitch_metric_ph = st.empty()
-        roll_metric_ph = st.empty()
+        gaze_metric_ph = st.empty()
 
     # Stream Execution
     if is_stream_enabled:
@@ -243,7 +246,11 @@ def main():
         detector = get_or_create_detector(use_yolo=False, confidence=confidence_thresh)
         tracker = get_or_create_tracker()
         pose_estimator = get_or_create_head_pose_estimator()
-        behaviour_engine = get_or_create_behaviour_engine(yaw_thresh=yaw_thresh, pitch_thresh=pitch_thresh)
+        behaviour_engine = get_or_create_behaviour_engine(
+            yaw_thresh=yaw_thresh,
+            pitch_thresh=pitch_thresh,
+            enable_gaze=enable_eye_tracking,
+        )
 
         prev_time = time.time()
         fps_counter = 0
@@ -261,33 +268,42 @@ def main():
             # 2. Tracking
             tracked_faces = tracker.update(detected_faces)
 
-            # 3. Head Pose & Behaviour Analysis
+            # 3. Head Pose & Eye Gaze Analysis
             poses_map = {}
+            gaze_map = {}
             behaviour_map = {}
 
             for face in tracked_faces:
                 if face.landmarks is not None:
                     pose = pose_estimator.estimate(face.landmarks, frame.shape)
+                    gaze = pose_estimator.estimate_eye_gaze(face.landmarks)
                     if pose is not None:
                         poses_map[face.person_id] = pose
                         st.session_state.latest_raw_pose = pose
+                    gaze_map[face.person_id] = gaze
 
-                beh_info = behaviour_engine.update(face.person_id, poses_map.get(face.person_id))
+                beh_info = behaviour_engine.update(
+                    face.person_id,
+                    poses_map.get(face.person_id),
+                    gaze_map.get(face.person_id),
+                )
                 behaviour_map[face.person_id] = beh_info
 
             # Primary Target
             active_ids = [f.person_id for f in tracked_faces]
             selected_target = active_ids[0] if active_ids else None
 
-            # 4. Draw Overlay
+            # 4. Draw Overlay with Head Pointer + Eye Gaze Dots
             annotated_frame = draw_tracked_faces_overlay(
                 frame_rgb=frame,
                 tracked_faces=tracked_faces,
                 monitored_person_id=selected_target,
                 behaviour_map=behaviour_map,
                 poses_map=poses_map,
+                gaze_map=gaze_map,
                 draw_landmarks=show_landmarks,
                 draw_head_pose_axis=show_pose_axis,
+                draw_pupil_tracker=show_pupils,
             )
 
             # Render
@@ -305,27 +321,29 @@ def main():
                 # Target Info
                 target_label = selected_target if selected_target else "None"
                 target_beh = behaviour_map.get(selected_target) if selected_target else None
+                target_gaze = gaze_map.get(selected_target) if selected_target else None
 
                 if target_beh:
                     state_text = target_beh.state
                     is_away = (state_text == BehaviourState.LOOKING_AWAY)
                     state_color = "#f85149" if is_away else "#3fb950"
 
-                    yaw_metric_ph.metric("Yaw (Horizontal)", f"{target_beh.smoothed_yaw:+.1f}°")
-                    pitch_metric_ph.metric("Pitch (Vertical)", f"{target_beh.smoothed_pitch:+.1f}°")
-                    roll_metric_ph.metric("Roll (Tilt)", f"{target_beh.smoothed_roll:+.1f}°")
+                    yaw_metric_ph.metric("Yaw (Head Turn)", f"{target_beh.smoothed_yaw:+.1f}°")
+                    pitch_metric_ph.metric("Pitch (Head Tilt)", f"{target_beh.smoothed_pitch:+.1f}°")
+                    gaze_metric_ph.metric("Eye Gaze", f"{target_beh.gaze_direction}")
                 else:
                     state_text = "No Target"
                     state_color = "#8b949e"
-                    yaw_metric_ph.metric("Yaw (Horizontal)", "0.0°")
-                    pitch_metric_ph.metric("Pitch (Vertical)", "0.0°")
-                    roll_metric_ph.metric("Roll (Tilt)", "0.0°")
+                    yaw_metric_ph.metric("Yaw (Head Turn)", "0.0°")
+                    pitch_metric_ph.metric("Pitch (Head Tilt)", "0.0°")
+                    gaze_metric_ph.metric("Eye Gaze", "N/A")
 
                 state_placeholder.markdown(
                     f"""
                     <div class="info-card">
                         <b>Monitored Target:</b> <code class="target-tag-monitored">{target_label}</code><br>
-                        <b>Behaviour:</b> <span style="color:{state_color}; font-weight:700;">{state_text}</span><br>
+                        <b>Attention State:</b> <span style="color:{state_color}; font-weight:700;">{state_text}</span><br>
+                        <b>Reason:</b> <code>{target_beh.reason if target_beh else 'None'}</code><br>
                         <b>Active Tracks:</b> <code>{', '.join(active_ids) if active_ids else 'None'}</code><br>
                         <b>Alert Status:</b> <span style="color:{state_color}; font-weight:600;">{('Look-Away Active' if target_beh and target_beh.state == BehaviourState.LOOKING_AWAY else 'Normal')}</span>
                     </div>
@@ -338,7 +356,7 @@ def main():
             time.sleep(0.01)
 
     else:
-        # Release cleanly when toggle is switched off
+        # Clean shutdown
         if "active_camera" in st.session_state and st.session_state.active_camera is not None:
             st.session_state.active_camera.release()
             st.session_state.active_camera = None

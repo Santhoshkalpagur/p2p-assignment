@@ -7,7 +7,7 @@ import cv2
 import numpy as np
 
 from core.face_tracking import TrackedFace
-from core.head_pose import HeadPose, HeadPoseEstimator
+from core.head_pose import HeadPose, HeadPoseEstimator, EyeGazeInfo
 from core.behaviour import BehaviourState, PersonBehaviourInfo
 
 
@@ -17,23 +17,13 @@ def draw_tracked_faces_overlay(
     monitored_person_id: Optional[str] = None,
     behaviour_map: Optional[Dict[str, PersonBehaviourInfo]] = None,
     poses_map: Optional[Dict[str, HeadPose]] = None,
+    gaze_map: Optional[Dict[str, EyeGazeInfo]] = None,
     draw_landmarks: bool = False,
     draw_head_pose_axis: bool = True,
+    draw_pupil_tracker: bool = True,
 ) -> np.ndarray:
     """
-    Draw bounding boxes, ID badges, behaviour tags, 3D pose vectors, and landmarks.
-
-    Args:
-        frame_rgb: Base RGB image frame.
-        tracked_faces: List of currently tracked faces.
-        monitored_person_id: Selected target ID (e.g., "Person-1").
-        behaviour_map: Dictionary of person_id -> PersonBehaviourInfo.
-        poses_map: Dictionary of person_id -> HeadPose.
-        draw_landmarks: If True, draws landmark dots across face.
-        draw_head_pose_axis: If True, draws 3D nose orientation pointer.
-
-    Returns:
-        np.ndarray: Annotated RGB frame copy.
+    Draw bounding boxes, ID badges, behaviour tags, 3D pose vectors, iris pupils, and landmarks.
     """
     if frame_rgb is None or len(tracked_faces) == 0:
         return frame_rgb
@@ -45,7 +35,7 @@ def draw_tracked_faces_overlay(
         x, y, w, h = face.bbox
         is_monitored = (face.person_id == monitored_person_id)
 
-        # Get behaviour state
+        # Behaviour info
         beh_info = behaviour_map.get(face.person_id) if behaviour_map else None
         current_beh = beh_info.state if beh_info else BehaviourState.LOOKING_TOWARD
         is_looking_away = (current_beh == BehaviourState.LOOKING_AWAY)
@@ -57,32 +47,41 @@ def draw_tracked_faces_overlay(
                 if 0 <= px < w_img and 0 <= py < h_img:
                     cv2.circle(annotated, (px, py), 1, (60, 230, 140), -1)
 
-        # 2. 3D Head Pose Orientation Pointer (Nose Vector)
+        # 2. Eye Gaze / Pupil Iris Points
+        if draw_pupil_tracker and gaze_map and face.person_id in gaze_map:
+            gaze = gaze_map[face.person_id]
+            if gaze.left_iris_pt:
+                cv2.circle(annotated, gaze.left_iris_pt, 3, (0, 255, 255), -1)
+                cv2.circle(annotated, gaze.left_iris_pt, 5, (255, 255, 255), 1)
+            if gaze.right_iris_pt:
+                cv2.circle(annotated, gaze.right_iris_pt, 3, (0, 255, 255), -1)
+                cv2.circle(annotated, gaze.right_iris_pt, 5, (255, 255, 255), 1)
+
+        # 3. 3D Head Pose Orientation Pointer (Nose Vector)
         if draw_head_pose_axis and poses_map and face.person_id in poses_map:
             pose = poses_map[face.person_id]
             if pose is not None and face.landmarks is not None:
                 pts = HeadPoseEstimator.get_nose_projection_endpoints(
-                    pose, face.landmarks, (h_img, w_img), axis_length=110.0
+                    pose, face.landmarks, (h_img, w_img), axis_length=95.0
                 )
                 if pts is not None:
                     p_start, p_end = pts
-                    # Pointer color: Green if toward, Coral/Red if away
                     line_color = (255, 90, 95) if is_looking_away else (50, 240, 150)
                     cv2.arrowedLine(annotated, p_start, p_end, line_color, 3, tipLength=0.25, line_type=cv2.LINE_AA)
                     cv2.circle(annotated, p_start, 4, (255, 255, 255), -1)
 
-        # 3. Dynamic Color Scheme
+        # 4. Dynamic Color Scheme
         if is_looking_away:
-            box_color = (255, 107, 107)    # Red / Coral when looking away
+            box_color = (255, 107, 107)    # Red / Coral
             badge_bg = (180, 40, 40)
         elif is_monitored:
             box_color = (0, 225, 255)      # Cyan for monitored target
             badge_bg = (0, 130, 165)
         else:
-            box_color = (100, 180, 246)    # Soft blue for other detected people
+            box_color = (100, 180, 246)    # Soft blue for others
             badge_bg = (40, 60, 90)
 
-        # Draw main bounding box
+        # Draw bounding box
         border_thick = 3 if is_monitored else 2
         cv2.rectangle(annotated, (x, y), (x + w, y + h), box_color, border_thick, lineType=cv2.LINE_AA)
 
@@ -90,22 +89,22 @@ def draw_tracked_faces_overlay(
         if is_monitored:
             corner_len = min(20, int(w * 0.2), int(h * 0.2))
             accent_color = (255, 255, 255)
-            # Top corners
+            # Corners
             cv2.line(annotated, (x, y), (x + corner_len, y), accent_color, 3, cv2.LINE_AA)
             cv2.line(annotated, (x, y), (x, y + corner_len), accent_color, 3, cv2.LINE_AA)
             cv2.line(annotated, (x + w, y), (x + w - corner_len, y), accent_color, 3, cv2.LINE_AA)
             cv2.line(annotated, (x + w, y), (x + w, y + corner_len), accent_color, 3, cv2.LINE_AA)
-            # Bottom corners
             cv2.line(annotated, (x, y + h), (x + corner_len, y + h), accent_color, 3, cv2.LINE_AA)
             cv2.line(annotated, (x, y + h), (x, y + h - corner_len), accent_color, 3, cv2.LINE_AA)
             cv2.line(annotated, (x + w, y + h), (x + w - corner_len, y + h), accent_color, 3, cv2.LINE_AA)
             cv2.line(annotated, (x + w, y + h), (x + w, y + h - corner_len), accent_color, 3, cv2.LINE_AA)
 
-        # 4. Header Badge: ID + Behaviour Tag
+        # 5. Header Badge: ID + Behaviour Tag
         beh_short = "AWAY" if is_looking_away else "TOWARD"
-        label_text = f"{'★ ' if is_monitored else ''}{face.person_id} [{beh_short}]"
+        gaze_hint = f" ({beh_info.gaze_direction})" if (beh_info and beh_info.gaze_direction != "Center") else ""
+        label_text = f"{'★ ' if is_monitored else ''}{face.person_id} [{beh_short}{gaze_hint}]"
 
-        font_scale = 0.52
+        font_scale = 0.50
         font_thickness = 2
         (text_w, text_h), _ = cv2.getTextSize(label_text, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness)
 

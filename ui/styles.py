@@ -1,12 +1,12 @@
 """
-styles.py - Custom CSS and styling for the dashboard.
+styles.py - Custom CSS and visual styling for the dashboard.
 """
 
 import streamlit as st
 
 
 def inject_custom_css():
-    """Injects high-contrast modern dark dashboard CSS."""
+    """Injects high-contrast modern dark dashboard CSS with alerts and pulse animations."""
     st.markdown(
         """
         <style>
@@ -67,6 +67,21 @@ def inject_custom_css():
             border-radius: 10px;
             padding: 16px;
             margin-bottom: 16px;
+        }
+
+        .alert-card-active {
+            background: linear-gradient(135deg, rgba(248, 81, 73, 0.25) 0%, rgba(139, 0, 0, 0.3) 100%);
+            border: 2px solid #f85149;
+            border-radius: 10px;
+            padding: 16px;
+            margin-bottom: 16px;
+            animation: pulse-red 1.5s infinite;
+        }
+
+        @keyframes pulse-red {
+            0% { box-shadow: 0 0 0 0 rgba(248, 81, 73, 0.6); }
+            70% { box-shadow: 0 0 0 10px rgba(248, 81, 73, 0); }
+            100% { box-shadow: 0 0 0 0 rgba(248, 81, 73, 0); }
         }
 
         .target-tag-monitored {

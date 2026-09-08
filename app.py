@@ -1,14 +1,18 @@
 """
 app.py - Presentation Layer (Streamlit Dashboard)
 
-Phase 1: Webcam Capture & Live Stream Rendering
-Implements the user interface for starting/stopping the live camera feed,
-monitoring capture status, diagnosing devices, and configuring settings.
+Phase 2: Face Detection & Multi-Person Tracking
+Seamless real-time video stream that stays alive when adjusting sidebar options.
 """
 
 import time
 import streamlit as st
+
 from core.camera import Camera
+from core.face_detection import FaceDetector, MEDIAPIPE_TASKS_AVAILABLE, YOLO_AVAILABLE
+from core.face_tracking import FaceTracker
+from ui.components import draw_tracked_faces_overlay
+from ui.styles import inject_custom_css
 
 # Page Configuration
 st.set_page_config(
@@ -18,98 +22,79 @@ st.set_page_config(
     initial_sidebar_state="expanded",
 )
 
-# Modern Dark UI Theme Styles
-st.markdown(
-    """
-    <style>
-    .main {
-        background-color: #0d1117;
-        color: #c9d1d9;
-    }
-    
-    .dashboard-header {
-        background: linear-gradient(135deg, #161b22 0%, #0d1117 100%);
-        border: 1px solid #30363d;
-        border-radius: 12px;
-        padding: 20px 24px;
-        margin-bottom: 20px;
-        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
-    }
-    
-    .dashboard-title {
-        font-size: 26px;
-        font-weight: 700;
-        color: #58a6ff;
-        margin: 0 0 6px 0;
-    }
-    
-    .dashboard-subtitle {
-        font-size: 14px;
-        color: #8b949e;
-        margin: 0;
-    }
-
-    .status-badge-active {
-        display: inline-block;
-        background-color: rgba(46, 160, 67, 0.2);
-        color: #3fb950;
-        border: 1px solid #2ea043;
-        border-radius: 20px;
-        padding: 4px 14px;
-        font-size: 13px;
-        font-weight: 600;
-    }
-    
-    .status-badge-inactive {
-        display: inline-block;
-        background-color: rgba(248, 81, 73, 0.15);
-        color: #f85149;
-        border: 1px solid #da3633;
-        border-radius: 20px;
-        padding: 4px 14px;
-        font-size: 13px;
-        font-weight: 600;
-    }
-    </style>
-    """,
-    unsafe_allow_html=True,
-)
+inject_custom_css()
 
 
-def init_session_state():
-    """Initialize session state variables."""
-    if "is_running" not in st.session_state:
-        st.session_state.is_running = False
-    if "detected_cameras" not in st.session_state:
-        st.session_state.detected_cameras = None
+def get_or_create_camera(camera_index: int, width: int, height: int, backend_name: str, allow_sim: bool) -> Camera:
+    """Get active camera instance from session state or initialize a new one."""
+    current_cam = st.session_state.get("active_camera")
+    
+    # Re-initialize only if device index or resolution or backend changed
+    needs_new = (
+        current_cam is None
+        or not current_cam.is_opened
+        or current_cam.camera_index != camera_index
+        or current_cam.width != width
+        or current_cam.height != height
+        or current_cam.backend_name != backend_name
+    )
+
+    if needs_new:
+        if current_cam is not None:
+            try:
+                current_cam.release()
+            except Exception:
+                pass
+        current_cam = Camera(
+            camera_index=camera_index,
+            width=width,
+            height=height,
+            backend_name=backend_name,
+            simulate_if_missing=allow_sim,
+        )
+        current_cam.start(retries=3, retry_delay=0.1)
+        st.session_state.active_camera = current_cam
+
+    return current_cam
+
+
+def get_or_create_detector(use_yolo: bool, confidence: float) -> FaceDetector:
+    """Get or create detector instance."""
+    detector = st.session_state.get("active_detector")
+    if detector is None or detector.use_yolo != use_yolo or abs(detector.min_confidence - confidence) > 0.01:
+        detector = FaceDetector(min_detection_confidence=confidence, use_yolo=use_yolo)
+        st.session_state.active_detector = detector
+    return detector
+
+
+def get_or_create_tracker() -> FaceTracker:
+    """Get or create tracker instance."""
+    if "active_tracker" not in st.session_state or st.session_state.active_tracker is None:
+        st.session_state.active_tracker = FaceTracker(max_disappeared=25, max_distance=150.0)
+    return st.session_state.active_tracker
 
 
 def main():
-    init_session_state()
-
     # Sidebar Controls
     with st.sidebar:
-        st.header("⚙️ Camera & Device Settings")
+        st.header("⚙️ Camera & Model Settings")
 
-        # Camera Index
         camera_index = st.number_input(
             "Camera Device Index",
             min_value=0,
             max_value=10,
             value=0,
             step=1,
-            help="Index 0 is typically the built-in webcam. Index 1 or 2 are external USB cameras.",
+            help="Index 0 is typically the built-in webcam.",
         )
 
-        # Windows Backend selection
         backend_name = st.selectbox(
             "Video Backend (Windows)",
             options=list(Camera.BACKENDS.keys()),
             index=0,
-            help="DirectShow is the most reliable backend on Windows systems.",
+            help="DirectShow is recommended for Windows webcams.",
         )
 
-        # Resolution Selection
         resolution_option = st.selectbox(
             "Resolution",
             options=["640 x 480 (Recommended)", "1280 x 720 (HD)", "320 x 240 (Fast)"],
@@ -123,56 +108,80 @@ def main():
         else:
             res_w, res_h = 640, 480
 
+        model_options = ["MediaPipe Tasks (FaceLandmarker)"]
+        if YOLO_AVAILABLE:
+            model_options.append("YOLOv8 (Ultralytics)")
+        model_options.append("Auto / Default")
+
+        selected_model_choice = st.selectbox(
+            "Detection & Landmarking Engine",
+            options=model_options,
+            index=0,
+        )
+        use_yolo = "YOLO" in selected_model_choice
+
+        confidence_thresh = st.slider(
+            "Detection Confidence",
+            min_value=0.2,
+            max_value=0.9,
+            value=0.4,
+            step=0.05,
+        )
+
+        show_landmarks = st.checkbox(
+            "Show Face Mesh Landmarks (468 pts)",
+            value=True,
+            help="Visualizes green landmark dots across the face.",
+        )
+
         allow_simulation = st.checkbox(
             "Fallback Test Pattern",
             value=True,
-            help="Generates an animated test pattern if camera hardware is busy, blocked, or missing.",
+            help="Generates an animated test pattern if camera hardware is busy or missing.",
         )
 
         st.divider()
 
-        # Camera Diagnostic Scan
+        # Engine Status
+        st.markdown("### 🧠 Backend Status")
+        if MEDIAPIPE_TASKS_AVAILABLE:
+            st.success("● MediaPipe Tasks API Active")
+        else:
+            st.warning("⚠️ MediaPipe Tasks not loaded")
+
+        if YOLO_AVAILABLE:
+            st.info("● Ultralytics YOLO Available")
+
+        st.divider()
+
         st.markdown("### 🔍 Device Diagnostics")
         if st.button("Scan Connected Cameras", use_container_width=True):
             with st.spinner("Scanning camera indices 0-3..."):
                 available = Camera.list_available_cameras(max_tested=4)
-                st.session_state.detected_cameras = available
                 if available:
                     st.success(f"Found active camera(s) at index: {available}")
                 else:
-                    st.warning("No responsive camera found at indices 0-3. Check privacy permissions or other apps using the webcam.")
-
-        if st.session_state.detected_cameras is not None:
-            st.caption(f"Last scan found indices: `{st.session_state.detected_cameras}`")
-
-        st.divider()
-        st.markdown("### 📋 System Architecture")
-        st.markdown("**Phase:** `Phase 1 - Video Ingestion`")
-        st.markdown("**Core Layer:** `core/camera.py` (Decoupled)")
-        st.markdown("**UI Layer:** `app.py`")
+                    st.warning("No responsive camera found at indices 0-3.")
 
     # Main Header
     st.markdown(
         """
         <div class="dashboard-header">
             <h1 class="dashboard-title">👁️ Face Behaviour Monitor</h1>
-            <p class="dashboard-subtitle">Real-Time Attention & Behaviour Analysis Platform</p>
+            <p class="dashboard-subtitle">Real-Time Multi-Person Tracking & Behaviour Analysis Platform</p>
         </div>
         """,
         unsafe_allow_html=True,
     )
 
-    # Control Bar & Metrics
-    col_ctrl, col_status, col_fps, col_frames = st.columns([2.5, 2, 2, 2])
+    # Top Control Bar & Metrics
+    col_ctrl, col_status, col_people, col_fps = st.columns([2.5, 2, 2, 2])
 
     with col_ctrl:
-        is_active = st.toggle("▶️ **Enable Camera Feed**", value=st.session_state.is_running, key="camera_toggle")
-        if is_active != st.session_state.is_running:
-            st.session_state.is_running = is_active
-            st.rerun()
+        is_stream_enabled = st.toggle("▶️ **Enable Camera Feed**", key="stream_toggle_state")
 
     with col_status:
-        if st.session_state.is_running:
+        if is_stream_enabled:
             st.markdown(
                 '<div style="padding-top: 6px;"><span class="status-badge-active">● STREAM ACTIVE</span></div>',
                 unsafe_allow_html=True,
@@ -183,94 +192,129 @@ def main():
                 unsafe_allow_html=True,
             )
 
+    with col_people:
+        people_metric_placeholder = st.empty()
+        people_metric_placeholder.metric("People in View", "0")
+
     with col_fps:
         fps_metric_placeholder = st.empty()
-        fps_metric_placeholder.metric("Stream FPS", "0.0")
-
-    with col_frames:
-        frame_metric_placeholder = st.empty()
-        frame_metric_placeholder.metric("Frames Read", "0")
+        fps_metric_placeholder.metric("Processing FPS", "0.0")
 
     st.markdown("---")
 
-    # Main Grid Layout
+    # Main Layout
     col_feed, col_info = st.columns([3, 1])
 
     with col_feed:
-        st.subheader("📹 Live Camera Feed")
+        st.subheader("📹 Live Video Stream & Face Tracker")
         warning_placeholder = st.empty()
         video_placeholder = st.empty()
 
     with col_info:
         st.subheader("📊 Monitoring State")
-        st.info(
-            "**Monitored Target:** `None (Phase 1)`\n\n"
-            "**Behaviour State:** `Awaiting Phase 2`\n\n"
-            "**Look-Away Timer:** `0.0s`\n\n"
-            "**Alert Status:** `Inactive`"
+        state_placeholder = st.empty()
+        state_placeholder.markdown(
+            """
+            <div class="info-card">
+                <b>Target:</b> <code>None</code><br>
+                <b>Detected Faces:</b> <code>0</code><br>
+                <b>Behaviour:</b> <code>Awaiting Phase 3</code><br>
+                <b>Alert Status:</b> <span style="color:#3fb950">Normal</span>
+            </div>
+            """,
+            unsafe_allow_html=True,
         )
-        st.caption("Phase 2 will integrate face bounding boxes and automated ID tracking.")
 
-    # Video Capture Loop
-    if st.session_state.is_running:
-        camera = Camera(
+    # Stream Execution
+    if is_stream_enabled:
+        camera = get_or_create_camera(
             camera_index=camera_index,
             width=res_w,
             height=res_h,
             backend_name=backend_name,
-            simulate_if_missing=allow_simulation,
+            allow_sim=allow_simulation,
         )
 
-        opened = camera.start()
-        if not opened:
-            st.session_state.is_running = False
+        if not camera.is_opened:
             warning_placeholder.error(
                 f"🚨 **Camera Access Failed**: {camera.last_error}\n\n"
-                "**Troubleshooting steps:**\n"
-                "1. Make sure no other application (Zoom, Teams, Discord, Skype, Browser) is using the webcam.\n"
-                "2. In Windows Settings > Privacy & Security > Camera, check that camera access is enabled.\n"
-                "3. Try changing the **Device Index** in the sidebar (e.g. 0, 1, or 2).\n"
-                "4. Check the **Fallback Test Pattern** box to test UI rendering without physical camera hardware."
+                "Please check camera permissions or enable 'Fallback Test Pattern' in sidebar."
             )
             return
 
         if camera.is_simulated:
-            warning_placeholder.warning(
-                "⚠️ **Hardware camera not accessible — Running in Fallback Simulation Mode.**"
-            )
+            warning_placeholder.warning("⚠️ **Running in Fallback Simulation Mode.**")
+
+        detector = get_or_create_detector(use_yolo=use_yolo, confidence=confidence_thresh)
+        tracker = get_or_create_tracker()
 
         prev_time = time.time()
-        fps_frame_count = 0
+        fps_counter = 0
 
-        try:
-            while st.session_state.is_running:
-                success, frame = camera.read_frame(to_rgb=True)
-                if not success or frame is None:
-                    warning_placeholder.error(f"Frame grab failed: {camera.last_error}")
-                    break
+        # Frame loop
+        while st.session_state.get("stream_toggle_state", False):
+            success, frame = camera.read_frame(to_rgb=True)
+            if not success or frame is None:
+                time.sleep(0.02)
+                continue
 
-                # Render video frame
-                video_placeholder.image(frame, channels="RGB", use_container_width=True)
+            # 1. Detection & Landmarking
+            detected_faces = detector.detect(frame)
 
-                # Compute performance metrics every 0.5 seconds
-                fps_frame_count += 1
-                now = time.time()
-                elapsed = now - prev_time
-                if elapsed >= 0.5:
-                    current_fps = fps_frame_count / elapsed
-                    fps_metric_placeholder.metric("Stream FPS", f"{current_fps:.1f}")
-                    frame_metric_placeholder.metric("Frames Read", f"{camera._frame_count}")
-                    prev_time = now
-                    fps_frame_count = 0
+            # 2. Tracking
+            tracked_faces = tracker.update(detected_faces)
 
-                time.sleep(0.01)
+            # Primary Target
+            active_ids = [f.person_id for f in tracked_faces]
+            selected_target = active_ids[0] if active_ids else None
 
-        finally:
-            camera.release()
+            # 3. Annotated Frame
+            annotated_frame = draw_tracked_faces_overlay(
+                frame_rgb=frame,
+                tracked_faces=tracked_faces,
+                monitored_person_id=selected_target,
+                draw_landmarks=show_landmarks,
+            )
+
+            # Render
+            video_placeholder.image(annotated_frame, channels="RGB", use_container_width=True)
+
+            # Metrics
+            fps_counter += 1
+            now = time.time()
+            elapsed = now - prev_time
+            if elapsed >= 0.35:
+                current_fps = fps_counter / elapsed
+                fps_metric_placeholder.metric("Processing FPS", f"{current_fps:.1f}")
+                people_metric_placeholder.metric("People in View", f"{len(tracked_faces)}")
+
+                target_label = selected_target if selected_target else "None"
+                state_placeholder.markdown(
+                    f"""
+                    <div class="info-card">
+                        <b>Monitored Target:</b> <code class="target-tag-monitored">{target_label}</code><br>
+                        <b>Active Tracks:</b> <code>{', '.join(active_ids) if active_ids else 'None'}</code><br>
+                        <b>Engine:</b> <code>{detector.active_backend_name}</code><br>
+                        <b>Detections in Frame:</b> <code>{len(detected_faces)}</code><br>
+                        <b>Alert Status:</b> <span style="color:#3fb950">Normal</span>
+                    </div>
+                    """,
+                    unsafe_allow_html=True,
+                )
+                prev_time = now
+                fps_counter = 0
+
+            time.sleep(0.01)
+
     else:
-        video_placeholder.info(
-            "👈 Switch on the **Enable Camera Feed** toggle above to start live streaming."
-        )
+        # If turned off, release camera cleanly
+        if "active_camera" in st.session_state and st.session_state.active_camera is not None:
+            st.session_state.active_camera.release()
+            st.session_state.active_camera = None
+        if "active_tracker" in st.session_state and st.session_state.active_tracker is not None:
+            st.session_state.active_tracker.reset()
+
+        video_placeholder.info("👈 Switch on **Enable Camera Feed** above to start live face tracking.")
 
 
 if __name__ == "__main__":

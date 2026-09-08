@@ -5,7 +5,7 @@ Responsible for:
 - Opening webcam devices with robust Windows backends (DirectShow, MSMF, Default)
 - Reading frames cleanly and converting colour spaces
 - Setting frame resolutions
-- Releasing camera resources safely
+- Releasing camera resources safely with retry on rerun
 - Handling camera disconnections and errors gracefully
 - Providing simulated test frames when hardware is unavailable
 - Scanning system for available camera devices
@@ -80,15 +80,7 @@ class Camera:
 
     @classmethod
     def list_available_cameras(cls, max_tested: int = 4) -> List[int]:
-        """
-        Scan system for working video capture indices.
-
-        Args:
-            max_tested: Maximum number of indices to probe (0 to max_tested - 1).
-
-        Returns:
-            List[int]: Indices of cameras that successfully opened and returned a frame.
-        """
+        """Scan system for working video capture indices."""
         available = []
         backends_to_try = [cv2.CAP_DSHOW, 0] if sys.platform.startswith("win") else [0]
 
@@ -116,9 +108,9 @@ class Camera:
                             pass
         return available
 
-    def start(self) -> bool:
+    def start(self, retries: int = 3, retry_delay: float = 0.15) -> bool:
         """
-        Open the camera device.
+        Open the camera device with automatic retry.
 
         Returns:
             bool: True if camera successfully opened (or simulated), False otherwise.
@@ -134,42 +126,46 @@ class Camera:
         if backend_code != 0:
             backends_to_try.append(backend_code)
         backends_to_try.extend([cv2.CAP_DSHOW, cv2.CAP_MSMF, 0] if sys.platform.startswith("win") else [0])
-        # Deduplicate while preserving order
+        
         dedup_backends = []
         for b in backends_to_try:
             if b not in dedup_backends:
                 dedup_backends.append(b)
 
-        for backend in dedup_backends:
-            try:
-                if self._capture is not None:
-                    self._capture.release()
-                    self._capture = None
-
-                if backend != 0:
-                    self._capture = cv2.VideoCapture(self.camera_index, backend)
-                else:
-                    self._capture = cv2.VideoCapture(self.camera_index)
-
-                if self._capture.isOpened():
-                    self._capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
-                    self._capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
-                    self._capture.set(cv2.CAP_PROP_FPS, self.fps_target)
-
-                    # Verify a real frame can be read
-                    ret, test_frame = self._capture.read()
-                    if ret and test_frame is not None and test_frame.size > 0:
-                        return True
-                    else:
+        for attempt in range(retries):
+            for backend in dedup_backends:
+                try:
+                    if self._capture is not None:
                         self._capture.release()
                         self._capture = None
-            except Exception as exc:
-                self._last_error = f"Error trying backend {backend}: {str(exc)}"
+
+                    if backend != 0:
+                        self._capture = cv2.VideoCapture(self.camera_index, backend)
+                    else:
+                        self._capture = cv2.VideoCapture(self.camera_index)
+
+                    if self._capture.isOpened():
+                        self._capture.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
+                        self._capture.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
+                        self._capture.set(cv2.CAP_PROP_FPS, self.fps_target)
+
+                        # Check frame read
+                        ret, test_frame = self._capture.read()
+                        if ret and test_frame is not None and test_frame.size > 0:
+                            return True
+                        else:
+                            self._capture.release()
+                            self._capture = None
+                except Exception as exc:
+                    self._last_error = f"Error trying backend {backend}: {str(exc)}"
+
+            if attempt < retries - 1:
+                time.sleep(retry_delay)
 
         if self._capture is None or not self._capture.isOpened():
             self._last_error = (
                 f"Could not access camera at Index {self.camera_index}. "
-                "The camera may be in use by another app (Zoom, Teams, Browser) or permission is denied."
+                "Device might be in use or permission denied."
             )
 
         if self.simulate_if_missing:
@@ -183,7 +179,7 @@ class Camera:
         Read the next frame from the camera.
 
         Args:
-            to_rgb: If True, converts BGR (OpenCV default) to RGB (Streamlit / standard).
+            to_rgb: If True, converts BGR (OpenCV default) to RGB.
 
         Returns:
             Tuple[bool, Optional[np.ndarray]]: (Success flag, Image array or None)
@@ -212,19 +208,16 @@ class Camera:
         self._frame_count += 1
         elapsed = time.time() - self._start_time
 
-        # Create dark gradient background
         frame = np.zeros((self.height, self.width, 3), dtype=np.uint8)
         frame[:, :, 0] = np.linspace(20, 50, self.width, dtype=np.uint8)
         frame[:, :, 1] = np.linspace(25, 35, self.height, dtype=np.uint8)[:, None]
         frame[:, :, 2] = 55
 
-        # Draw moving test circle
         cx = int((self.width / 2) + np.sin(elapsed * 2) * (self.width / 4))
         cy = int((self.height / 2) + np.cos(elapsed * 2) * (self.height / 6))
         cv2.circle(frame, (cx, cy), 45, (0, 200, 255), -1)
         cv2.circle(frame, (cx, cy), 50, (255, 255, 255), 2)
 
-        # Overlay diagnostics text
         cv2.putText(
             frame,
             "SIMULATED CAMERA STREAM (NO DEVICE DETECTED)",

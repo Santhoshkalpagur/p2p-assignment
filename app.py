@@ -1,8 +1,9 @@
 """
 app.py - Presentation Layer (Streamlit Dashboard)
 
-Phase 2: Face Detection & Multi-Person Tracking
-Seamless real-time video stream that stays alive when adjusting sidebar options.
+Phase 3: Head Pose Estimation & Behaviour Analysis Engine
+Integrates 3D Head Orientation (Yaw, Pitch, Roll), 3D Nose Pointer Vector,
+Debounced Behaviour Classification (Looking Toward vs Looking Away), and Neutral Gaze Calibration.
 """
 
 import time
@@ -11,6 +12,8 @@ import streamlit as st
 from core.camera import Camera
 from core.face_detection import FaceDetector, MEDIAPIPE_TASKS_AVAILABLE, YOLO_AVAILABLE
 from core.face_tracking import FaceTracker
+from core.head_pose import HeadPoseEstimator
+from core.behaviour import BehaviourEngine, BehaviourState
 from ui.components import draw_tracked_faces_overlay
 from ui.styles import inject_custom_css
 
@@ -28,8 +31,6 @@ inject_custom_css()
 def get_or_create_camera(camera_index: int, width: int, height: int, backend_name: str, allow_sim: bool) -> Camera:
     """Get active camera instance from session state or initialize a new one."""
     current_cam = st.session_state.get("active_camera")
-    
-    # Re-initialize only if device index or resolution or backend changed
     needs_new = (
         current_cam is None
         or not current_cam.is_opened
@@ -74,27 +75,30 @@ def get_or_create_tracker() -> FaceTracker:
     return st.session_state.active_tracker
 
 
+def get_or_create_head_pose_estimator() -> HeadPoseEstimator:
+    """Get or create head pose estimator instance."""
+    if "active_pose_estimator" not in st.session_state or st.session_state.active_pose_estimator is None:
+        st.session_state.active_pose_estimator = HeadPoseEstimator()
+    return st.session_state.active_pose_estimator
+
+
+def get_or_create_behaviour_engine(yaw_thresh: float, pitch_thresh: float) -> BehaviourEngine:
+    """Get or create behaviour engine."""
+    engine = st.session_state.get("active_behaviour_engine")
+    if engine is None or abs(engine.yaw_threshold - yaw_thresh) > 0.5 or abs(engine.pitch_threshold - pitch_thresh) > 0.5:
+        engine = BehaviourEngine(yaw_threshold=yaw_thresh, pitch_threshold=pitch_thresh, debounce_frames=3)
+        st.session_state.active_behaviour_engine = engine
+    return engine
+
+
 def main():
     # Sidebar Controls
     with st.sidebar:
-        st.header("⚙️ Camera & Model Settings")
+        st.header("⚙️ Configuration")
 
-        camera_index = st.number_input(
-            "Camera Device Index",
-            min_value=0,
-            max_value=10,
-            value=0,
-            step=1,
-            help="Index 0 is typically the built-in webcam.",
-        )
-
-        backend_name = st.selectbox(
-            "Video Backend (Windows)",
-            options=list(Camera.BACKENDS.keys()),
-            index=0,
-            help="DirectShow is recommended for Windows webcams.",
-        )
-
+        st.subheader("📹 Camera Settings")
+        camera_index = st.number_input("Device Index", min_value=0, max_value=10, value=0, step=1)
+        backend_name = st.selectbox("Video Backend (Windows)", options=list(Camera.BACKENDS.keys()), index=0)
         resolution_option = st.selectbox(
             "Resolution",
             options=["640 x 480 (Recommended)", "1280 x 720 (HD)", "320 x 240 (Fast)"],
@@ -108,67 +112,57 @@ def main():
         else:
             res_w, res_h = 640, 480
 
-        model_options = ["MediaPipe Tasks (FaceLandmarker)"]
-        if YOLO_AVAILABLE:
-            model_options.append("YOLOv8 (Ultralytics)")
-        model_options.append("Auto / Default")
-
-        selected_model_choice = st.selectbox(
-            "Detection & Landmarking Engine",
-            options=model_options,
-            index=0,
+        st.divider()
+        st.subheader("🧭 Behaviour Sensitivity")
+        yaw_thresh = st.slider(
+            "Yaw Threshold (Left / Right °)",
+            min_value=10,
+            max_value=45,
+            value=20,
+            step=1,
+            help="Degrees turned horizontally to trigger Looking Away.",
         )
-        use_yolo = "YOLO" in selected_model_choice
-
-        confidence_thresh = st.slider(
-            "Detection Confidence",
-            min_value=0.2,
-            max_value=0.9,
-            value=0.4,
-            step=0.05,
-        )
-
-        show_landmarks = st.checkbox(
-            "Show Face Mesh Landmarks (468 pts)",
-            value=True,
-            help="Visualizes green landmark dots across the face.",
+        pitch_thresh = st.slider(
+            "Pitch Threshold (Up / Down °)",
+            min_value=10,
+            max_value=40,
+            value=18,
+            step=1,
+            help="Degrees tilted vertically to trigger Looking Away.",
         )
 
-        allow_simulation = st.checkbox(
-            "Fallback Test Pattern",
-            value=True,
-            help="Generates an animated test pattern if camera hardware is busy or missing.",
-        )
+        confidence_thresh = st.slider("Detection Confidence", min_value=0.2, max_value=0.9, value=0.4, step=0.05)
+
+        pose_estimator = get_or_create_head_pose_estimator()
+        if st.button("🎯 Calibrate Neutral Gaze", use_container_width=True, help="Set current posture as 0.0°"):
+            last_pose = st.session_state.get("latest_raw_pose")
+            if last_pose is not None:
+                pose_estimator.calibrate(last_pose)
+                st.success("Calibrated neutral orientation to current view!")
+            else:
+                st.info("Start camera stream first to calibrate posture.")
+
+        if st.button("🔄 Reset Calibration", use_container_width=True):
+            pose_estimator.reset_calibration()
+            st.info("Calibration reset to default.")
 
         st.divider()
-
-        # Engine Status
-        st.markdown("### 🧠 Backend Status")
-        if MEDIAPIPE_TASKS_AVAILABLE:
-            st.success("● MediaPipe Tasks API Active")
-        else:
-            st.warning("⚠️ MediaPipe Tasks not loaded")
-
-        if YOLO_AVAILABLE:
-            st.info("● Ultralytics YOLO Available")
+        st.subheader("🎨 Visual Overlays")
+        show_pose_axis = st.checkbox("Show 3D Orientation Pointer", value=True, help="Draws 3D directional arrow from the nose.")
+        show_landmarks = st.checkbox("Show Face Mesh Landmarks", value=False, help="Draws landmark dots.")
+        allow_simulation = st.checkbox("Fallback Test Pattern", value=True)
 
         st.divider()
-
-        st.markdown("### 🔍 Device Diagnostics")
-        if st.button("Scan Connected Cameras", use_container_width=True):
-            with st.spinner("Scanning camera indices 0-3..."):
-                available = Camera.list_available_cameras(max_tested=4)
-                if available:
-                    st.success(f"Found active camera(s) at index: {available}")
-                else:
-                    st.warning("No responsive camera found at indices 0-3.")
+        st.markdown("### 📋 System Info")
+        st.markdown("**Phase:** `Phase 3 - Head Pose & Behaviour`")
+        st.markdown("**Core Modules:** `head_pose.py`, `behaviour.py`")
 
     # Main Header
     st.markdown(
         """
         <div class="dashboard-header">
             <h1 class="dashboard-title">👁️ Face Behaviour Monitor</h1>
-            <p class="dashboard-subtitle">Real-Time Multi-Person Tracking & Behaviour Analysis Platform</p>
+            <p class="dashboard-subtitle">Real-Time Head Pose Estimation & Attention Behaviour Analytics</p>
         </div>
         """,
         unsafe_allow_html=True,
@@ -206,24 +200,28 @@ def main():
     col_feed, col_info = st.columns([3, 1])
 
     with col_feed:
-        st.subheader("📹 Live Video Stream & Face Tracker")
+        st.subheader("📹 Live Video Stream & 3D Pose Tracker")
         warning_placeholder = st.empty()
         video_placeholder = st.empty()
 
     with col_info:
-        st.subheader("📊 Monitoring State")
+        st.subheader("📊 Monitoring Overview")
         state_placeholder = st.empty()
         state_placeholder.markdown(
             """
             <div class="info-card">
                 <b>Target:</b> <code>None</code><br>
-                <b>Detected Faces:</b> <code>0</code><br>
-                <b>Behaviour:</b> <code>Awaiting Phase 3</code><br>
+                <b>Behaviour:</b> <code>Ready</code><br>
                 <b>Alert Status:</b> <span style="color:#3fb950">Normal</span>
             </div>
             """,
             unsafe_allow_html=True,
         )
+
+        st.subheader("🧭 Head Orientation (Target)")
+        yaw_metric_ph = st.empty()
+        pitch_metric_ph = st.empty()
+        roll_metric_ph = st.empty()
 
     # Stream Execution
     if is_stream_enabled:
@@ -236,44 +234,60 @@ def main():
         )
 
         if not camera.is_opened:
-            warning_placeholder.error(
-                f"🚨 **Camera Access Failed**: {camera.last_error}\n\n"
-                "Please check camera permissions or enable 'Fallback Test Pattern' in sidebar."
-            )
+            warning_placeholder.error(f"🚨 **Camera Access Failed**: {camera.last_error}")
             return
 
         if camera.is_simulated:
             warning_placeholder.warning("⚠️ **Running in Fallback Simulation Mode.**")
 
-        detector = get_or_create_detector(use_yolo=use_yolo, confidence=confidence_thresh)
+        detector = get_or_create_detector(use_yolo=False, confidence=confidence_thresh)
         tracker = get_or_create_tracker()
+        pose_estimator = get_or_create_head_pose_estimator()
+        behaviour_engine = get_or_create_behaviour_engine(yaw_thresh=yaw_thresh, pitch_thresh=pitch_thresh)
 
         prev_time = time.time()
         fps_counter = 0
 
-        # Frame loop
+        # Continuous streaming loop
         while st.session_state.get("stream_toggle_state", False):
             success, frame = camera.read_frame(to_rgb=True)
             if not success or frame is None:
                 time.sleep(0.02)
                 continue
 
-            # 1. Detection & Landmarking
+            # 1. Detection
             detected_faces = detector.detect(frame)
 
             # 2. Tracking
             tracked_faces = tracker.update(detected_faces)
 
+            # 3. Head Pose & Behaviour Analysis
+            poses_map = {}
+            behaviour_map = {}
+
+            for face in tracked_faces:
+                if face.landmarks is not None:
+                    pose = pose_estimator.estimate(face.landmarks, frame.shape)
+                    if pose is not None:
+                        poses_map[face.person_id] = pose
+                        st.session_state.latest_raw_pose = pose
+
+                beh_info = behaviour_engine.update(face.person_id, poses_map.get(face.person_id))
+                behaviour_map[face.person_id] = beh_info
+
             # Primary Target
             active_ids = [f.person_id for f in tracked_faces]
             selected_target = active_ids[0] if active_ids else None
 
-            # 3. Annotated Frame
+            # 4. Draw Overlay
             annotated_frame = draw_tracked_faces_overlay(
                 frame_rgb=frame,
                 tracked_faces=tracked_faces,
                 monitored_person_id=selected_target,
+                behaviour_map=behaviour_map,
+                poses_map=poses_map,
                 draw_landmarks=show_landmarks,
+                draw_head_pose_axis=show_pose_axis,
             )
 
             # Render
@@ -288,15 +302,32 @@ def main():
                 fps_metric_placeholder.metric("Processing FPS", f"{current_fps:.1f}")
                 people_metric_placeholder.metric("People in View", f"{len(tracked_faces)}")
 
+                # Target Info
                 target_label = selected_target if selected_target else "None"
+                target_beh = behaviour_map.get(selected_target) if selected_target else None
+
+                if target_beh:
+                    state_text = target_beh.state
+                    is_away = (state_text == BehaviourState.LOOKING_AWAY)
+                    state_color = "#f85149" if is_away else "#3fb950"
+
+                    yaw_metric_ph.metric("Yaw (Horizontal)", f"{target_beh.smoothed_yaw:+.1f}°")
+                    pitch_metric_ph.metric("Pitch (Vertical)", f"{target_beh.smoothed_pitch:+.1f}°")
+                    roll_metric_ph.metric("Roll (Tilt)", f"{target_beh.smoothed_roll:+.1f}°")
+                else:
+                    state_text = "No Target"
+                    state_color = "#8b949e"
+                    yaw_metric_ph.metric("Yaw (Horizontal)", "0.0°")
+                    pitch_metric_ph.metric("Pitch (Vertical)", "0.0°")
+                    roll_metric_ph.metric("Roll (Tilt)", "0.0°")
+
                 state_placeholder.markdown(
                     f"""
                     <div class="info-card">
                         <b>Monitored Target:</b> <code class="target-tag-monitored">{target_label}</code><br>
+                        <b>Behaviour:</b> <span style="color:{state_color}; font-weight:700;">{state_text}</span><br>
                         <b>Active Tracks:</b> <code>{', '.join(active_ids) if active_ids else 'None'}</code><br>
-                        <b>Engine:</b> <code>{detector.active_backend_name}</code><br>
-                        <b>Detections in Frame:</b> <code>{len(detected_faces)}</code><br>
-                        <b>Alert Status:</b> <span style="color:#3fb950">Normal</span>
+                        <b>Alert Status:</b> <span style="color:{state_color}; font-weight:600;">{('Look-Away Active' if target_beh and target_beh.state == BehaviourState.LOOKING_AWAY else 'Normal')}</span>
                     </div>
                     """,
                     unsafe_allow_html=True,
@@ -307,14 +338,16 @@ def main():
             time.sleep(0.01)
 
     else:
-        # If turned off, release camera cleanly
+        # Release cleanly when toggle is switched off
         if "active_camera" in st.session_state and st.session_state.active_camera is not None:
             st.session_state.active_camera.release()
             st.session_state.active_camera = None
         if "active_tracker" in st.session_state and st.session_state.active_tracker is not None:
             st.session_state.active_tracker.reset()
+        if "active_behaviour_engine" in st.session_state and st.session_state.active_behaviour_engine is not None:
+            st.session_state.active_behaviour_engine.reset()
 
-        video_placeholder.info("👈 Switch on **Enable Camera Feed** above to start live face tracking.")
+        video_placeholder.info("👈 Switch on **Enable Camera Feed** above to start live behaviour tracking.")
 
 
 if __name__ == "__main__":

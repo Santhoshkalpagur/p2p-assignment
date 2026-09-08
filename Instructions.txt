@@ -1,0 +1,374 @@
+# Frontend / Backend Architecture Requirement
+
+A major project requirement is that the **frontend/UI must be easy to modify or replace later without changing the core computer-vision and behaviour-monitoring logic**.
+
+The project should therefore maintain a clear separation between:
+
+1. Computer vision
+2. Tracking
+3. Behaviour analysis
+4. Timer/state management
+5. Event management
+6. UI/presentation
+
+---
+
+# 1. Core Principle
+
+The UI should consume application state.
+
+The UI should NOT contain the actual face-detection, head-pose, timer, or alert algorithms.
+
+Think of the architecture as:
+
+```
+Camera
+  ↓
+Computer Vision Layer
+  ↓
+Tracking Layer
+  ↓
+Behaviour Engine
+  ↓
+Monitoring State
+  ↓
+UI
+```
+
+The UI is simply a presentation layer for the monitoring state.
+
+---
+
+# 2. Recommended Project Structure
+
+Do not keep the entire application inside `app.py`.
+
+After the initial prototype is validated, use a structure similar to:
+
+```
+face-behaviour-monitor/
+│
+├── app.py
+│
+├── requirements.txt
+├── README.md
+│
+├── core/
+│   ├── camera.py
+│   ├── face_detection.py
+│   ├── face_tracking.py
+│   ├── head_pose.py
+│   ├── behaviour.py
+│   ├── monitoring.py
+│   └── events.py
+│
+└── ui/
+    ├── layout.py
+    ├── components.py
+    └── styles.py
+```
+
+The exact structure can evolve as implementation progresses.
+
+The important requirement is separation of responsibility.
+
+---
+
+# 3. Core Layer
+
+The `core/` package should contain the actual application logic.
+
+Examples:
+
+### camera.py
+
+Responsible for:
+
+* Opening webcam
+* Reading frames
+* Releasing camera
+* Camera errors
+
+### face_detection.py
+
+Responsible for:
+
+* Detecting faces
+* Returning face bounding boxes
+* Returning landmarks if appropriate
+
+### face_tracking.py
+
+Responsible for:
+
+* Tracking detected faces between frames
+* Assigning temporary IDs
+* Maintaining Person-1, Person-2, etc.
+
+### head_pose.py
+
+Responsible for:
+
+* Estimating head orientation
+* Producing orientation information
+
+Example:
+
+```
+yaw = -25
+pitch = 5
+```
+
+### behaviour.py
+
+Responsible for:
+
+* Converting orientation into:
+
+  Looking Toward
+  Looking Away
+
+* Applying smoothing/debounce logic
+
+### monitoring.py
+
+Responsible for:
+
+* Selected monitoring person
+* Current behaviour
+* Look-away timer
+* Alert state
+* State transitions
+
+### events.py
+
+Responsible for:
+
+* Creating timestamped events
+* Maintaining event history
+
+---
+
+# 4. UI Layer
+
+The `ui/` package should ONLY be responsible for displaying information and collecting user interactions.
+
+The UI can display:
+
+* Webcam frame
+* Bounding boxes
+* Person IDs
+* Currently monitored Person ID
+* Behaviour
+* Look-away duration
+* Alert status
+* Event history
+* Person-selection controls
+
+The UI should not calculate:
+
+```
+Is this person looking away?
+```
+
+The UI should not calculate:
+
+```
+Has 10 seconds passed?
+```
+
+The UI should not calculate:
+
+```
+Should an alert be triggered?
+```
+
+Those decisions belong to the core layer.
+
+---
+
+# 5. Application State
+
+Create a clean representation of the current monitoring state.
+
+Conceptually:
+
+```
+MonitoringState
+```
+
+containing information such as:
+
+```
+monitored_person_id
+detected_people
+current_behaviour
+look_away_duration
+alert_active
+timestamp
+event_history
+```
+
+For example:
+
+```
+{
+    "monitored_person_id": "Person-1",
+    "current_behaviour": "Looking Away",
+    "look_away_duration": 7.4,
+    "alert_active": false
+}
+```
+
+The exact implementation can use Python classes/dataclasses rather than a raw dictionary if that results in cleaner code.
+
+---
+
+# 6. Important Rule for Future UI Changes
+
+A future developer or AI coding assistant should be able to modify:
+
+```
+ui/layout.py
+ui/components.py
+ui/styles.py
+```
+
+without needing to understand or modify:
+
+```
+face_detection.py
+face_tracking.py
+head_pose.py
+behaviour.py
+monitoring.py
+```
+
+For example, if we later want to replace the current Streamlit design with a completely different dashboard, the monitoring engine should remain unchanged.
+
+---
+
+# 7. Streamlit Is an Implementation Choice, Not the Core Architecture
+
+Streamlit can be used for the initial UI because it is fast and appropriate for the prototype.
+
+However, do not design the application so that the core logic becomes tightly coupled to Streamlit.
+
+Avoid patterns where core modules directly call things such as:
+
+```
+st.write()
+st.metric()
+st.warning()
+st.session_state
+```
+
+unless they are genuinely UI-specific.
+
+Instead:
+
+```
+Core Logic
+    ↓
+returns state/data
+    ↓
+Streamlit UI
+    ↓
+renders state/data
+```
+
+This will make future UI redesign significantly easier.
+
+---
+
+# 8. Example Desired Separation
+
+Bad:
+
+```
+monitoring.py
+
+if duration > 10:
+    st.error("Attention Alert")
+```
+
+This couples the monitoring engine to Streamlit.
+
+Prefer:
+
+```
+monitoring.py
+
+if duration > 10:
+    state.alert_active = True
+    create_alert_event()
+```
+
+Then:
+
+```
+ui/components.py
+
+if state.alert_active:
+    st.error("Attention Alert")
+```
+
+The result is the same, but the architecture is much cleaner.
+
+---
+
+# 9. Phase 1 Exception
+
+For Phase 1, keep the implementation intentionally small.
+
+It is acceptable to initially have:
+
+```
+app.py
+```
+
+because Phase 1 only establishes webcam capture and Streamlit rendering.
+
+However, do not make architectural decisions that prevent us from separating the core logic later.
+
+Once face detection and monitoring logic are introduced, move toward the separated architecture.
+
+---
+
+# 10. Future AI-Assisted UI Modification
+
+The final project should be structured so that an AI coding assistant such as Claude can receive instructions like:
+
+> "Redesign the frontend into a professional dark dashboard. Keep all existing functionality and do not modify the computer vision or monitoring logic."
+
+or:
+
+> "Move the monitoring status to a top header, make the camera feed larger, and redesign the event history table."
+
+or:
+
+> "Change the UI from the current Streamlit layout to a more modern interface while preserving the existing monitoring engine."
+
+These changes should primarily affect the `ui/` layer.
+
+The core behaviour should remain unchanged.
+
+---
+
+# 11. Non-Negotiable Architecture Rule
+
+**Do not mix business logic with presentation logic.**
+
+Computer vision and monitoring logic determine:
+
+```
+WHAT is happening.
+```
+
+The UI determines:
+
+```
+HOW it is displayed.
+```
+
+Keep those responsibilities separate throughout development.

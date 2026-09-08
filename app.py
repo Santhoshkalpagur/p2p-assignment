@@ -266,7 +266,10 @@ def main():
             )
 
             # Render video
-            video_placeholder.image(annotated_frame, channels="RGB", use_container_width=True)
+            try:
+                video_placeholder.image(annotated_frame, channels="RGB", width="stretch")
+            except TypeError:
+                video_placeholder.image(annotated_frame, channels="RGB", use_container_width=True)
 
             # Step 6: Alert Banner & Status updates
             if mon_state.alert_active:

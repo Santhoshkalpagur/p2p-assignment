@@ -52,7 +52,7 @@ def render_sidebar(available_targets: List[str]) -> Dict[str, Any]:
         st.divider()
         st.subheader("🧭 Sensitivity & Gaze")
         yaw_thresh = st.slider("Yaw Threshold (Left/Right °)", min_value=10, max_value=45, value=20, step=1)
-        pitch_thresh = st.slider("Pitch Threshold (Up/Down °)", min_value=10, max_value=40, value=18, step=1)
+        pitch_thresh = st.slider("Pitch Threshold (Up/Down °)", min_value=10, max_value=60, value=40, step=1)
         enable_eye_tracking = st.checkbox("Track Eye Gaze (Iris Direction)", value=True)
 
         st.divider()
@@ -122,4 +122,7 @@ def render_event_history(events: List[BehaviourEvent]):
             }
         )
     df = pd.DataFrame(data)
-    st.dataframe(df, use_container_width=True, hide_index=True)
+    try:
+        st.dataframe(df, width="stretch", hide_index=True)
+    except TypeError:
+        st.dataframe(df, use_container_width=True, hide_index=True)

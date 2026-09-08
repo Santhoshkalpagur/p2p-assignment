@@ -39,7 +39,7 @@ class BehaviourEngine:
     def __init__(
         self,
         yaw_threshold: float = 20.0,      # Degrees: |yaw| > threshold => Head Looking Away
-        pitch_threshold: float = 18.0,    # Degrees: |pitch| > threshold => Head Looking Away
+        pitch_threshold: float = 40.0,    # Degrees: |pitch| > threshold => Head Looking Away
         enable_eye_gaze: bool = True,     # Fuse iris eye tracking
         ema_alpha: float = 0.45,          # Smoothing factor
         debounce_frames: int = 3,         # Frames required to confirm state change

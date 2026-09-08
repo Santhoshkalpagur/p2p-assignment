@@ -10,6 +10,18 @@ from core.face_tracking import TrackedFace
 from core.head_pose import HeadPose, HeadPoseEstimator, EyeGazeInfo
 from core.behaviour import BehaviourState, PersonBehaviourInfo
 
+# Color Palette (RGB format for Streamlit image rendering)
+_COLOR_RED = (255, 40, 40)             # Bright Red - "Away" bounding box & alert
+_COLOR_RED_BADGE = (180, 20, 20)       # Dark Red - "Away" badge fill
+_COLOR_GREEN = (46, 204, 113)          # Green - "Toward" / attentive box
+_COLOR_GREEN_BADGE = (26, 120, 65)     # Dark Green - "Toward" badge fill
+_COLOR_CYAN = (0, 215, 255)            # Cyan - monitored target highlight
+_COLOR_CYAN_BADGE = (0, 120, 150)      # Dark Cyan - monitored badge fill
+_COLOR_BLUE = (80, 160, 240)           # Soft Blue - secondary tracked person
+_COLOR_BLUE_BADGE = (35, 75, 120)      # Dark Blue - secondary badge fill
+_COLOR_YELLOW = (255, 220, 50)         # Yellow - iris / pupil dots
+_COLOR_WHITE = (255, 255, 255)         # White - text / corner highlights
+
 
 def draw_tracked_faces_overlay(
     frame_rgb: np.ndarray,
@@ -45,17 +57,17 @@ def draw_tracked_faces_overlay(
             for pt in face.landmarks:
                 px, py = int(pt[0]), int(pt[1])
                 if 0 <= px < w_img and 0 <= py < h_img:
-                    cv2.circle(annotated, (px, py), 1, (60, 230, 140), -1)
+                    cv2.circle(annotated, (px, py), 1, _COLOR_GREEN, -1)
 
         # 2. Eye Gaze / Pupil Iris Points
         if draw_pupil_tracker and gaze_map and face.person_id in gaze_map:
             gaze = gaze_map[face.person_id]
             if gaze.left_iris_pt:
-                cv2.circle(annotated, gaze.left_iris_pt, 3, (0, 255, 255), -1)
-                cv2.circle(annotated, gaze.left_iris_pt, 5, (255, 255, 255), 1)
+                cv2.circle(annotated, gaze.left_iris_pt, 3, _COLOR_YELLOW, -1)
+                cv2.circle(annotated, gaze.left_iris_pt, 5, _COLOR_WHITE, 1)
             if gaze.right_iris_pt:
-                cv2.circle(annotated, gaze.right_iris_pt, 3, (0, 255, 255), -1)
-                cv2.circle(annotated, gaze.right_iris_pt, 5, (255, 255, 255), 1)
+                cv2.circle(annotated, gaze.right_iris_pt, 3, _COLOR_YELLOW, -1)
+                cv2.circle(annotated, gaze.right_iris_pt, 5, _COLOR_WHITE, 1)
 
         # 3. 3D Head Pose Orientation Pointer (Nose Vector)
         if draw_head_pose_axis and poses_map and face.person_id in poses_map:
@@ -66,29 +78,31 @@ def draw_tracked_faces_overlay(
                 )
                 if pts is not None:
                     p_start, p_end = pts
-                    line_color = (255, 90, 95) if is_looking_away else (50, 240, 150)
+                    line_color = _COLOR_RED if is_looking_away else _COLOR_GREEN
                     cv2.arrowedLine(annotated, p_start, p_end, line_color, 3, tipLength=0.25, line_type=cv2.LINE_AA)
-                    cv2.circle(annotated, p_start, 4, (255, 255, 255), -1)
+                    cv2.circle(annotated, p_start, 4, _COLOR_WHITE, -1)
 
-        # 4. Dynamic Color Scheme
+        # 4. Color Scheme Selection (Prominent RED for Looking Away)
         if is_looking_away:
-            box_color = (255, 107, 107)    # Red / Coral
-            badge_bg = (180, 40, 40)
+            box_color = _COLOR_RED             # Bright RED bounding box for Away
+            badge_bg = _COLOR_RED_BADGE
+            border_thick = 3
         elif is_monitored:
-            box_color = (0, 225, 255)      # Cyan for monitored target
-            badge_bg = (0, 130, 165)
+            box_color = _COLOR_CYAN            # Cyan for monitored target
+            badge_bg = _COLOR_CYAN_BADGE
+            border_thick = 3
         else:
-            box_color = (100, 180, 246)    # Soft blue for others
-            badge_bg = (40, 60, 90)
+            box_color = _COLOR_BLUE            # Blue for other people
+            badge_bg = _COLOR_BLUE_BADGE
+            border_thick = 2
 
-        # Draw bounding box
-        border_thick = 3 if is_monitored else 2
+        # Draw main bounding box
         cv2.rectangle(annotated, (x, y), (x + w, y + h), box_color, border_thick, lineType=cv2.LINE_AA)
 
         # Corner accents for monitored target
         if is_monitored:
             corner_len = min(20, int(w * 0.2), int(h * 0.2))
-            accent_color = (255, 255, 255)
+            accent_color = _COLOR_RED if is_looking_away else _COLOR_WHITE
             # Corners
             cv2.line(annotated, (x, y), (x + corner_len, y), accent_color, 3, cv2.LINE_AA)
             cv2.line(annotated, (x, y), (x, y + corner_len), accent_color, 3, cv2.LINE_AA)
@@ -119,7 +133,7 @@ def draw_tracked_faces_overlay(
             (x + 6, y - 5),
             cv2.FONT_HERSHEY_SIMPLEX,
             font_scale,
-            (255, 255, 255),
+            _COLOR_WHITE,
             font_thickness,
             cv2.LINE_AA,
         )
